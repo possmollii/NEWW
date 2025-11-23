@@ -9,36 +9,41 @@ export default function EcoAnalysis() {
   const { role } = useAuth()
   const isAdmin = role === 'admin'
 
+  // refs & state
+  const detailsCache = useRef(new Map())
+  const mapRef = useRef(null)
+
   const [loading, setLoading] = useState(false)
   const [problems, setProblems] = useState([])
   const [statuses, setStatuses] = useState([])
   const [types, setTypes] = useState([])
 
-  const detailsCache = useRef(new Map())
   const [photosOpen, setPhotosOpen] = useState(false)
   const [photosLoading, setPhotosLoading] = useState(false)
   const [selectedPhotos, setSelectedPhotos] = useState([])
 
-  const mapRef = useRef(null)
-
-  // Фильтры
   const [filters, setFilters] = useState({
     onlyInMapFrame: false,
-    isSeen: null, // null = все, true = просмотрено, false = не просмотрено
-    typeId: null, // null = все типы
-    statusId: null, // null = все статусы
+    isSeen: null, 
+    typeId: null, 
+    statusId: null, 
     dateFrom: '',
     dateTo: '',
     searchText: '',
   })
   const [mapBounds, setMapBounds] = useState(null)
 
-  function formatDate(iso) {
-    if (!iso) return '—'
-    const d = new Date(iso)
-    return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })
-  }
+  const [savingInline, setSavingInline] = useState(new Set())
+  const [editRowId, setEditRowId] = useState(null)
+  const [draft, setDraft] = useState(null)
+  const [printingProblem, setPrintingProblem] = useState(null)
 
+  const [toast, setToast] = useState({ show: false, text: '' })
+
+  // sorting
+  const [dateSort, setDateSort] = useState('desc')
+
+  // memoized maps
   const typeNameById = useMemo(
     () => Object.fromEntries(types.map((t) => [t.id, t.text])),
     [types]
@@ -47,6 +52,12 @@ export default function EcoAnalysis() {
     () => Object.fromEntries(statuses.map((s) => [s.id, s.text])),
     [statuses]
   )
+
+  function formatDate(iso) {
+    if (!iso) return '—'
+    const d = new Date(iso)
+    return d.toLocaleDateString('ru-RU', { day: '2-digit', month: '2-digit', year: 'numeric' })
+  }
 
   function coordsPair(p) {
     const lat = Number(p.latitude)
@@ -71,7 +82,262 @@ export default function EcoAnalysis() {
     return url.toString()
   }
 
-  const [toast, setToast] = useState({ show: false, text: '' })
+  const filteredProblems = useMemo(() => {
+    let filtered = Array.isArray(problems) ? [...problems] : []
+
+    if (filters.onlyInMapFrame && mapBounds) {
+      filtered = filtered.filter((p) => {
+        const [lat, lon] = coordsPair(p)
+        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false
+
+        const latInBounds = lat >= mapBounds.south && lat <= mapBounds.north
+
+        let lonInBounds = false
+        if (mapBounds.west <= mapBounds.east) {
+          lonInBounds = lon >= mapBounds.west && lon <= mapBounds.east
+        } else {
+          lonInBounds = lon >= mapBounds.west || lon <= mapBounds.east
+        }
+        return latInBounds && lonInBounds
+      })
+    }
+
+    if (filters.isSeen !== null) {
+      filtered = filtered.filter((p) => !!p.is_seen === filters.isSeen)
+    }
+
+    if (filters.typeId !== null) {
+      filtered = filtered.filter((p) => p.type_incident_id === filters.typeId)
+    }
+
+    if (filters.statusId !== null) {
+      filtered = filtered.filter((p) => p.status_id === filters.statusId)
+    }
+
+    if (filters.dateFrom) {
+      const fromDate = new Date(filters.dateFrom)
+      fromDate.setHours(0, 0, 0, 0)
+      filtered = filtered.filter((p) => {
+        const pDate = new Date(p.created_at)
+        return pDate >= fromDate
+      })
+    }
+    if (filters.dateTo) {
+      const toDate = new Date(filters.dateTo)
+      toDate.setHours(23, 59, 59, 999)
+      filtered = filtered.filter((p) => {
+        const pDate = new Date(p.created_at)
+        return pDate <= toDate
+      })
+    }
+
+    if (filters.searchText?.trim()) {
+      const searchLower = filters.searchText.toLowerCase().trim()
+      filtered = filtered.filter((p) => {
+        const typeName = (typeNameById[p.type_incident_id] ?? '').toLowerCase()
+        const statusName = (statusNameById[p.status_id] ?? '').toLowerCase()
+        const coords = coordsString(p).toLowerCase()
+        const date = formatDate(p.created_at).toLowerCase()
+        return (
+          typeName.includes(searchLower) ||
+          statusName.includes(searchLower) ||
+          coords.includes(searchLower) ||
+          date.includes(searchLower) ||
+          String(p.id).includes(searchLower)
+        )
+      })
+    }
+
+    return filtered
+  }, [problems, filters, mapBounds, typeNameById, statusNameById])
+
+  const sortedByDate = useMemo(() => {
+    const arr = Array.isArray(filteredProblems) ? [...filteredProblems] : []
+    arr.sort((a, b) => {
+      const da = new Date(a?.created_at)
+      const db = new Date(b?.created_at)
+      if (isNaN(da) || isNaN(db)) return 0
+      return dateSort === 'asc' ? da - db : db - da
+    })
+    return arr
+  }, [filteredProblems, dateSort])
+
+  const rows = useMemo(
+    () =>
+      sortedByDate.map((p) => ({
+        ...p,
+        createdAt: formatDate(p.created_at),
+        typeName: typeNameById[p.type_incident_id] ?? '—',
+        statusName: statusNameById[p.status_id] ?? '—',
+        coords: coordsString(p),
+      })),
+    [sortedByDate, typeNameById, statusNameById]
+  )
+
+  async function load() {
+    setLoading(true)
+    try {
+      const [ps, ss, ts] = await Promise.all([
+        fetchEcoProblems(),
+        fetchStatuses(),
+        fetchTypeIncidents(),
+      ])
+      setProblems(Array.isArray(ps) ? ps : [])
+      setStatuses(Array.isArray(ss) ? ss : [])
+      setTypes(Array.isArray(ts) ? ts : [])
+    } catch (e) {
+      console.error('load error', e)
+      setProblems([])
+      setStatuses([])
+      setTypes([])
+    } finally {
+      setLoading(false)
+    }
+  }
+
+  async function openPhotos(p) {
+    setPhotosLoading(true)
+    setSelectedPhotos([])
+    try {
+      if (!detailsCache.current.has(p.id)) {
+        const full = await fetchEcoProblemById(p.id)
+        detailsCache.current.set(p.id, full)
+      }
+      const photos =
+        detailsCache.current
+          .get(p.id)
+          ?.files?.map((f) => f.storage?.url)
+          .filter(Boolean) || []
+      setSelectedPhotos(photos)
+    } catch (e) {
+      console.error('openPhotos error', e)
+      setSelectedPhotos([])
+    } finally {
+      setPhotosLoading(false)
+      setPhotosOpen(true)
+    }
+  }
+
+  function focusOnMap(p) {
+    mapRef.current?.focusOn(p)
+  }
+
+  function onRowClick(p) {
+    focusOnMap(p)
+  }
+
+  async function updateField(id, patch) {
+    try {
+      setSavingInline((prev) => new Set(prev).add(id))
+      await ecoApi.put(`/eco_problems/update/${id}`, patch)
+      setProblems((prev) => {
+        const i = prev.findIndex((x) => x.id === id)
+        if (i === -1) return prev
+        const updated = [...prev]
+        updated[i] = { ...updated[i], ...patch }
+        return updated
+      })
+    } catch (e) {
+      console.error('updateField error', e)
+      showToast('Не удалось сохранить')
+    } finally {
+      setSavingInline((prev) => {
+        const next = new Set(prev)
+        next.delete(id)
+        return next
+      })
+    }
+  }
+
+  function startEditRow(p) {
+    setEditRowId(p.id)
+    const [lat, lon] = coordsPair(p)
+    setDraft({
+      id: p.id,
+      type_incident_id: p.type_incident_id,
+      status_id: p.status_id,
+      is_seen: !!p.is_seen,
+      lat: Number.isFinite(lat) ? lat.toFixed(6) : '',
+      lon: Number.isFinite(lon) ? lon.toFixed(6) : '',
+    })
+  }
+
+  function cancelEditRow() {
+    setEditRowId(null)
+    setDraft(null)
+  }
+
+  async function saveEditRow() {
+    if (!draft) return
+    const id = draft.id
+    const lat = Number(draft.lat)
+    const lon = Number(draft.lon)
+    const payload = {
+      type_incident_id: draft.type_incident_id,
+      status_id: draft.status_id,
+      is_seen: !!draft.is_seen,
+      latitude: Number.isFinite(lat) ? String(lat) : undefined,
+      longitude: Number.isFinite(lon) ? String(lon) : undefined,
+    }
+    try {
+      await ecoApi.put(`/eco_problems/update/${id}`, payload)
+      setProblems((prev) => {
+        const i = prev.findIndex((x) => x.id === id)
+        if (i === -1) return prev
+        const updated = [...prev]
+        updated[i] = { ...updated[i], ...payload }
+        return updated
+      })
+      showToast('Сохранено')
+      cancelEditRow()
+    } catch (e) {
+      console.error('saveEditRow error', e)
+      showToast('Не удалось сохранить')
+    }
+  }
+
+  async function removeRow(id) {
+    if (!window.confirm('Удалить запись?')) return
+    try {
+      await ecoApi.delete(`/eco_problems/delete/${id}`)
+      setProblems((prev) => prev.filter((x) => x.id !== id))
+      showToast('Удалено')
+    } catch (e) {
+      console.error('removeRow error', e)
+      showToast('Не удалось удалить')
+    }
+  }
+
+  function buildStaticMapUrl({ lat, lon, zoom = 17, size = '720,420' }) {
+    const params = new URLSearchParams({
+      lang: 'ru_RU',
+      l: 'map',
+      z: String(zoom),
+      size,
+      ll: `${lon},${lat}`,
+      pt: `${lon},${lat},pm2rdl`,
+    })
+    if (YANDEX_MAPS_API_KEY) params.set('apikey', YANDEX_MAPS_API_KEY)
+    return `https://static-maps.yandex.ru/1.x/?${params.toString()}`
+  }
+
+  async function printReport(p) {
+    setPrintingProblem(p)
+    setTimeout(() => {
+      const img = document.getElementById('printMapImg')
+      if (img && !img.complete) {
+        img.onload = () => window.print()
+        img.onerror = () => window.print()
+      } else {
+        window.print()
+      }
+    }, 100)
+  }
+
+  function toggleDateSort() {
+    console.log('toggleDateSort clicked, prev sort:', dateSort)
+    setDateSort((prev) => (prev === 'asc' ? 'desc' : 'asc'))
+  }
 
   async function copyText(text) {
     try {
@@ -106,268 +372,6 @@ export default function EcoAnalysis() {
     showToast(ok ? 'Ссылка на карту скопирована' : 'Не удалось скопировать')
   }
 
-  const sortedProblems = useMemo(
-    () => [...problems].sort((a, b) => new Date(b.created_at) - new Date(a.created_at)),
-    [problems]
-  )
-
-  const filteredProblems = useMemo(() => {
-    let filtered = [...sortedProblems]
-
-    // Фильтр "Только в кадре карты"
-    if (filters.onlyInMapFrame && mapBounds) {
-      filtered = filtered.filter((p) => {
-        const [lat, lon] = coordsPair(p)
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false
-        // Проверяем, что точка находится в пределах видимой области карты
-        const latInBounds = lat >= mapBounds.south && lat <= mapBounds.north
-        // Учитываем возможный переход через 180/-180 меридиан
-        let lonInBounds = false
-        if (mapBounds.west <= mapBounds.east) {
-          // Обычный случай: запад < восток
-          lonInBounds = lon >= mapBounds.west && lon <= mapBounds.east
-        } else {
-          // Переход через меридиан: запад > востока
-          lonInBounds = lon >= mapBounds.west || lon <= mapBounds.east
-        }
-        return latInBounds && lonInBounds
-      })
-    }
-
-    // Фильтр "Просмотрено"
-    if (filters.isSeen !== null) {
-      filtered = filtered.filter((p) => !!p.is_seen === filters.isSeen)
-    }
-
-    // Фильтр "По типам"
-    if (filters.typeId !== null) {
-      filtered = filtered.filter((p) => p.type_incident_id === filters.typeId)
-    }
-
-    // Фильтр "По статусу"
-    if (filters.statusId !== null) {
-      filtered = filtered.filter((p) => p.status_id === filters.statusId)
-    }
-
-    // Фильтр "По дате"
-    if (filters.dateFrom) {
-      const fromDate = new Date(filters.dateFrom)
-      fromDate.setHours(0, 0, 0, 0)
-      filtered = filtered.filter((p) => {
-        const pDate = new Date(p.created_at)
-        return pDate >= fromDate
-      })
-    }
-    if (filters.dateTo) {
-      const toDate = new Date(filters.dateTo)
-      toDate.setHours(23, 59, 59, 999)
-      filtered = filtered.filter((p) => {
-        const pDate = new Date(p.created_at)
-        return pDate <= toDate
-      })
-    }
-
-    // Фильтр "Поиск по словам"
-    if (filters.searchText.trim()) {
-      const searchLower = filters.searchText.toLowerCase().trim()
-      filtered = filtered.filter((p) => {
-        const typeName = (typeNameById[p.type_incident_id] ?? '').toLowerCase()
-        const statusName = (statusNameById[p.status_id] ?? '').toLowerCase()
-        const coords = coordsString(p).toLowerCase()
-        const date = formatDate(p.created_at).toLowerCase()
-        return (
-          typeName.includes(searchLower) ||
-          statusName.includes(searchLower) ||
-          coords.includes(searchLower) ||
-          date.includes(searchLower) ||
-          String(p.id).includes(searchLower)
-        )
-      })
-    }
-
-    return filtered
-  }, [sortedProblems, filters, mapBounds, typeNameById, statusNameById])
-
-  const rows = useMemo(
-    () =>
-      filteredProblems.map((p) => ({
-        ...p,
-        createdAt: formatDate(p.created_at),
-        typeName: typeNameById[p.type_incident_id] ?? '—',
-        statusName: statusNameById[p.status_id] ?? '—',
-        coords: coordsString(p),
-      })),
-    [filteredProblems, typeNameById, statusNameById]
-  )
-
-  async function load() {
-    setLoading(true)
-    try {
-      const [ps, ss, ts] = await Promise.all([
-        fetchEcoProblems(),
-        fetchStatuses(),
-        fetchTypeIncidents(),
-      ])
-      
-      
-      setProblems(ps ?? [])
-      setStatuses(ss ?? [])
-      setTypes(ts ?? [])
-    } finally {
-      setLoading(false)
-    }
-  }
-
-  async function openPhotos(p) {
-    setPhotosLoading(true)
-    setSelectedPhotos([])
-    try {
-      if (!detailsCache.current.has(p.id)) {
-        const full = await fetchEcoProblemById(p.id)
-        detailsCache.current.set(p.id, full)
-      }
-      const photos =
-        detailsCache.current
-          .get(p.id)
-          ?.files?.map((f) => f.storage?.url)
-          .filter(Boolean) || []
-      setSelectedPhotos(photos)
-    } catch {
-      setSelectedPhotos([])
-    } finally {
-      setPhotosLoading(false)
-      setPhotosOpen(true)
-    }
-  }
-
-  function focusOnMap(p) {
-    mapRef.current?.focusOn(p)
-  }
-
-  function onRowClick(p) {
-    focusOnMap(p)
-  }
-
-  const [savingInline, setSavingInline] = useState(new Set())
-
-  async function updateField(id, patch) {
-    try {
-      setSavingInline((prev) => new Set(prev).add(id))
-      await ecoApi.put(`/eco_problems/update/${id}`, patch)
-      setProblems((prev) => {
-        const i = prev.findIndex((x) => x.id === id)
-        if (i === -1) return prev
-        const updated = [...prev]
-        updated[i] = { ...updated[i], ...patch }
-        return updated
-      })
-    } catch {
-      showToast('Не удалось сохранить')
-    } finally {
-      setSavingInline((prev) => {
-        const next = new Set(prev)
-        next.delete(id)
-        return next
-      })
-    }
-  }
-
-  const [editRowId, setEditRowId] = useState(null)
-  const [draft, setDraft] = useState(null)
-
-  function startEditRow(p) {
-    setEditRowId(p.id)
-    const [lat, lon] = coordsPair(p)
-    setDraft({
-      id: p.id,
-      type_incident_id: p.type_incident_id,
-      status_id: p.status_id,
-      is_seen: !!p.is_seen,
-      lat: lat.toFixed(6),
-      lon: lon.toFixed(6),
-    })
-  }
-
-  function cancelEditRow() {
-    setEditRowId(null)
-    setDraft(null)
-  }
-
-  async function saveEditRow() {
-    const id = draft.id
-    const lat = Number(draft.lat)
-    const lon = Number(draft.lon)
-    const payload = {
-      type_incident_id: draft.type_incident_id,
-      status_id: draft.status_id,
-      is_seen: !!draft.is_seen,
-      latitude: Number.isFinite(lat) ? String(lat) : undefined,
-      longitude: Number.isFinite(lon) ? String(lon) : undefined,
-    }
-    try {
-      await ecoApi.put(`/eco_problems/update/${id}`, payload)
-      setProblems((prev) => {
-        const i = prev.findIndex((x) => x.id === id)
-        if (i === -1) return prev
-        const updated = [...prev]
-        updated[i] = { ...updated[i], ...payload }
-        return updated
-      })
-      showToast('Сохранено')
-      cancelEditRow()
-    } catch {
-      showToast('Не удалось сохранить')
-    }
-  }
-
-  async function removeRow(id) {
-    if (!window.confirm('Удалить запись?')) return
-    try {
-      await ecoApi.delete(`/eco_problems/delete/${id}`)
-      setProblems((prev) => prev.filter((x) => x.id !== id))
-      showToast('Удалено')
-    } catch {
-      showToast('Не удалось удалить')
-    }
-  }
-
-  const [printingProblem, setPrintingProblem] = useState(null)
-
-  function buildStaticMapUrl({ lat, lon, zoom = 17, size = '720,420' }) {
-    const params = new URLSearchParams({
-      lang: 'ru_RU',
-      l: 'map',
-      z: String(zoom),
-      size,
-      ll: `${lon},${lat}`,
-      pt: `${lon},${lat},pm2rdl`,
-    })
-    if (YANDEX_MAPS_API_KEY) params.set('apikey', YANDEX_MAPS_API_KEY)
-    return `https://static-maps.yandex.ru/1.x/?${params.toString()}`
-  }
-
-  const printMapUrl = useMemo(() => {
-    const p = printingProblem
-    if (!p) return ''
-    const [lat, lon] = coordsPair(p)
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return ''
-    return buildStaticMapUrl({ lat, lon })
-  }, [printingProblem])
-
-  async function printReport(p) {
-    setPrintingProblem(p)
-    setTimeout(() => {
-      const img = document.getElementById('printMapImg')
-      if (img && !img.complete) {
-        img.onload = () => window.print()
-        img.onerror = () => window.print()
-      } else {
-        window.print()
-      }
-    }, 100)
-  }
-
-  // Обновление границ карты при изменении видимой области
   useEffect(() => {
     if (!mapRef.current || !filters.onlyInMapFrame) {
       setMapBounds(null)
@@ -381,7 +385,6 @@ export default function EcoAnalysis() {
       }
     }
 
-    // Обновляем границы при изменении карты через события
     const cleanup = mapRef.current?.onBoundsChange?.(updateBounds)
     updateBounds()
 
@@ -397,6 +400,14 @@ export default function EcoAnalysis() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
 
+  const printMapUrl = useMemo(() => {
+    const p = printingProblem
+    if (!p) return ''
+    const [lat, lon] = coordsPair(p)
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return ''
+    return buildStaticMapUrl({ lat, lon })
+  }, [printingProblem])
+
   return (
     <section className="space-y-4">
       <header className="flex items-center justify-between">
@@ -409,7 +420,7 @@ export default function EcoAnalysis() {
       {/* Панель фильтров */}
       <div className="bg-white rounded-xl border border-gray-200 p-4 space-y-4">
         <h3 className="text-lg font-semibold">Фильтры</h3>
-        
+
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
           {/* Только в кадре карты */}
           <label className="flex items-center gap-2 cursor-pointer">
@@ -546,7 +557,22 @@ export default function EcoAnalysis() {
         <table className="min-w-full text-sm">
           <thead className="bg-gray-50 sticky top-0">
             <tr className="text-left">
-              <th className="px-3 py-2">Дата</th>
+              <th
+                className="px-3 py-2 cursor-pointer select-none flex items-center gap-1"
+                onClick={toggleDateSort}
+              >
+                Дата
+                <svg
+                  xmlns="http://www.w3.org/2000/svg"
+                  width="14"
+                  height="14"
+                  fill="currentColor"
+                  className={`transform transition-transform ${dateSort === 'asc' ? 'rotate-180' : ''}`}
+                  aria-hidden="true"
+                >
+                  <path d="M7 10l4-5H3l4 5z" />
+                </svg>
+              </th>
               <th className="px-3 py-2">Тип нарушения</th>
               <th className="px-3 py-2">Координаты</th>
               <th className="px-3 py-2">Фотографии</th>
@@ -568,7 +594,7 @@ export default function EcoAnalysis() {
                 <td className="px-3 py-2">
                   {isAdmin && editRowId === p.id ? (
                     <select
-                      value={draft.type_incident_id}
+                      value={draft?.type_incident_id}
                       onChange={(e) =>
                         setDraft({ ...draft, type_incident_id: Number(e.target.value) })
                       }
@@ -589,13 +615,13 @@ export default function EcoAnalysis() {
                   {isAdmin && editRowId === p.id ? (
                     <div className="flex gap-2">
                       <input
-                        value={draft.lat}
+                        value={draft?.lat}
                         onChange={(e) => setDraft({ ...draft, lat: e.target.value })}
                         className="text-sm bg-white border border-gray-300 rounded px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-200 w-32"
                         placeholder="Широта (55.x)"
                       />
                       <input
-                        value={draft.lon}
+                        value={draft?.lon}
                         onChange={(e) => setDraft({ ...draft, lon: e.target.value })}
                         className="text-sm bg-white border border-gray-300 rounded px-2 py-1 focus:outline-none focus:ring-2 focus:ring-blue-200 w-32"
                         placeholder="Долгота (37.x)"
@@ -807,4 +833,3 @@ export default function EcoAnalysis() {
     </section>
   )
 }
-

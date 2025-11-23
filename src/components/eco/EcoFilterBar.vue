@@ -1,8 +1,73 @@
+<template>
+  <div class="filters-container">
+    <div class="filter-grid">
+      <!-- Колонка 1 -->
+      <div class="filter-item">
+        <label>По статусу</label>
+        <select v-model="status">
+          <option value="">Все</option>
+          <option value="new">Новые</option>
+          <option value="in_progress">В работе</option>
+          <option value="done">Решено</option>
+        </select>
+      </div>
+
+      <div class="filter-item">
+        <label>По категории</label>
+        <select v-model="category">
+          <option value="">Все</option>
+          <option value="air">Воздух</option>
+          <option value="water">Вода</option>
+        </select>
+      </div>
+
+      <!-- Колонка 2 -->
+      <div class="filter-item">
+        <label>Поиск по словам</label>
+        <input type="text" v-model="keyword" placeholder="Введите слово" />
+      </div>
+
+      <div class="filter-item">
+        <label>Просмотрено</label>
+        <select v-model="viewed">
+          <option value="">Все</option>
+          <option value="yes">Да</option>
+          <option value="no">Нет</option>
+        </select>
+      </div>
+
+      <!-- Колонка 3 -->
+      <div class="filter-item">
+        <label>Дата от</label>
+        <input type="date" v-model="dateFrom" />
+      </div>
+
+      <div class="filter-item">
+        <label>Дата до</label>
+        <input type="date" v-model="dateTo" />
+      </div>
+    </div>
+
+    <!-- Блок кнопок под фильтрами -->
+    <div class="filters-actions">
+      <!-- Слева: галочка "Только в центре карты" -->
+      <label class="only-in-center">
+        <input type="checkbox" v-model="f.onlyInView" @change="push()" />
+        Только в центре карты
+      </label>
+
+      <!-- Справа: кнопка сброса -->
+      <button class="reset-btn" @click="resetAll">Сбросить фильтры</button>
+    </div>
+  </div>
+</template>
+
+
+
 <script setup>
-import { computed, reactive, toRefs, watch, toRaw } from 'vue'
+import { computed, reactive, toRefs, watch, toRaw, ref } from 'vue'
 
 const props = defineProps({
-  /** v-model */
   modelValue: {
     type: Object,
     default: () => ({
@@ -17,25 +82,21 @@ const props = defineProps({
       sortDir: 'desc',
     }),
   },
-  /** [{ id, label }] */
   statusOptions: { type: Array, default: () => [] },
-  /** [{ id, label }] */
   typeOptions: { type: Array, default: () => [] },
 })
 
 const emit = defineEmits(['update:modelValue'])
 
-/** локальная копия, чтобы v-model не дёргался на каждом keypress */
 const f = reactive({ ...props.modelValue })
 
 watch(
   () => props.modelValue,
   (v) => Object.assign(f, v || {}),
-  { deep: true, immediate: true },
+  { deep: true, immediate: true }
 )
 
 function push() {
-  // отдаём «чистый» объект наружу
   emit('update:modelValue', JSON.parse(JSON.stringify(toRaw(f))))
 }
 
@@ -55,93 +116,63 @@ function resetAll() {
 }
 </script>
 
-<template>
-  <div class="rounded-xl border border-gray-200 bg-white p-3 flex flex-wrap items-end gap-3">
-    <!-- Поиск -->
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">Поиск</span>
-      <input
-        v-model="f.q"
-        @input="push"
-        type="text"
-        placeholder="текст в заголовке/описании"
-        class="px-2 py-1 border rounded w-56"
-      />
-    </label>
 
-    <!-- Даты -->
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">c даты</span>
-      <input v-model="f.dateFrom" @change="push" type="date" class="px-2 py-1 border rounded" />
-    </label>
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">по дату</span>
-      <input v-model="f.dateTo" @change="push" type="date" class="px-2 py-1 border rounded" />
-    </label>
+<style scoped>
+.filters-container {
+  background: white;
+  padding: 20px;
+  border-radius: 10px;
+}
 
-    <!-- Статусы -->
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">Статусы</span>
-      <select
-        multiple
-        v-model="f.statuses"
-        @change="push"
-        class="px-2 py-1 border rounded min-w-[12rem]"
-        size="4"
-      >
-        <option v-for="s in statusOptions" :key="s.id" :value="s.id">{{ s.label }}</option>
-      </select>
-    </label>
+.filter-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr); /* три колонки */
+  gap: 15px 20px; /* вертикальный и горизонтальный отступ */
+}
 
-    <!-- Типы -->
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">Типы</span>
-      <select
-        multiple
-        v-model="f.types"
-        @change="push"
-        class="px-2 py-1 border rounded min-w-[12rem]"
-        size="4"
-      >
-        <option v-for="t in typeOptions" :key="t.id" :value="t.id">{{ t.label }}</option>
-      </select>
-    </label>
+.filter-item label {
+  display: block;
+  font-weight: 600;
+  margin-bottom: 5px;
+}
 
-    <!-- Просмотрено -->
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">Просмотрено</span>
-      <select v-model="f.seen" @change="push" class="px-2 py-1 border rounded w-28">
-        <option value="all">Все</option>
-        <option value="true">Да</option>
-        <option value="false">Нет</option>
-      </select>
-    </label>
+.filter-item input,
+.filter-item select {
+  width: 100%;
+  padding: 5px 8px;
+  border: 1px solid #ccc;
+  border-radius: 5px;
+}
 
-    <!-- Только в кадре карты -->
-    <label class="flex items-center gap-2 mb-1">
-      <input type="checkbox" v-model="f.onlyInView" @change="push" />
-      <span class="text-sm">Только в кадре карты</span>
-    </label>
+/* блок кнопок под фильтрами */
+.filters-actions {
+  display: flex;
+  justify-content: space-between; /* слева и справа */
+  align-items: center;
+  margin-top: 20px;
+}
 
-    <!-- Сортировка -->
-    <label class="flex flex-col gap-1">
-      <span class="text-xs text-gray-500">Сортировка</span>
-      <div class="flex items-center gap-2">
-        <select v-model="f.sortBy" @change="push" class="px-2 py-1 border rounded">
-          <option value="created_at">По дате</option>
-          <option value="status_id">По статусу</option>
-          <option value="type_incident_id">По типу</option>
-          <option value="is_seen">По отметке просмотра</option>
-        </select>
-        <select v-model="f.sortDir" @change="push" class="px-2 py-1 border rounded">
-          <option value="desc">↓ убыв.</option>
-          <option value="asc">↑ возр.</option>
-        </select>
-      </div>
-    </label>
+.only-in-center {
+  display: flex;
+  align-items: center;
+  font-weight: 600;
+}
 
-    <button class="ml-auto px-3 py-2 rounded bg-gray-100 hover:bg-gray-200" @click="resetAll">
-      Сбросить
-    </button>
-  </div>
-</template>
+.only-in-center input {
+  margin-right: 8px;
+}
+
+.reset-btn {
+  padding: 6px 12px;
+  background-color: #7d7d7d;
+  color: white;
+  border: none;
+  border-radius: 5px;
+  cursor: pointer;
+}
+
+.reset-btn:hover {
+  background-color: #d84747;
+}
+</style>
+
