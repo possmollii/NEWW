@@ -128,7 +128,7 @@ const EcoProblemMap = forwardRef(({ points = [], className = '' }, ref) => {
       try {
         const bounds = mapRef.current.getBounds()
         if (!bounds || !Array.isArray(bounds) || bounds.length < 2) return null
-        // Yandex Maps getBounds() returns [[north, east], [south, west]]
+        
         return {
           north: bounds[0][0],
           east: bounds[0][1],
@@ -176,13 +176,13 @@ const EcoProblemMap = forwardRef(({ points = [], className = '' }, ref) => {
       }
     }
     init()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    
   }, [])
 
   useEffect(() => {
     if (!mapRef.current) return
     drawPoints()
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    
   }, [points])
 
   useEffect(() => {
